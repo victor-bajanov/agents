@@ -245,6 +245,7 @@ export interface OpenApiMcpServerOptions {
   name?: string;
   version?: string;
   description?: string;
+  searchDescription?: string;
 }
 
 /**
@@ -386,7 +387,8 @@ export function openApiMcpServer(options: OpenApiMcpServerOptions): McpServer {
     request: requestFn,
     name = "openapi",
     version = "1.0.0",
-    description
+    description,
+    searchDescription
   } = options;
 
   const spec = options.spec;
@@ -394,10 +396,7 @@ export function openApiMcpServer(options: OpenApiMcpServerOptions): McpServer {
   const server = new McpServer({ name, version });
 
   // --- search tool ---
-  server.registerTool(
-    "search",
-    {
-      description: `Search the OpenAPI spec. $refs are NOT pre-resolved; use codemode.resolveRef(ref) to dereference on demand.
+  const searchToolDescription = `Search the OpenAPI spec. $refs are NOT pre-resolved; use codemode.resolveRef(ref) to dereference on demand.
 
 Types:
 ${SPEC_TYPES}
@@ -432,7 +431,12 @@ async () => {
   const op = spec.paths["/your/endpoint"]?.post;
   const ref = op?.requestBody?.content?.["application/json"]?.schema?.$ref;
   return ref ? await codemode.resolveRef(ref) : null;
-}`,
+}${searchDescription ? `\n\n${searchDescription}` : ""}`;
+
+  server.registerTool(
+    "search",
+    {
+      description: searchToolDescription,
       inputSchema: {
         code: z
           .string()

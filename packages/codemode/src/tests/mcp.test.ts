@@ -673,4 +673,40 @@ describe("openApiMcpServer", () => {
 
     await client.close();
   });
+
+  it("appends searchDescription to the search tool description when provided", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const server = openApiMcpServer({
+      spec: sampleSpec,
+      executor,
+      request: async () => ({}),
+      searchDescription: "PROVIDER HINT: prefer leaf schemas over envelopes."
+    });
+    const client = await connectClient(server);
+
+    const { tools } = await client.listTools();
+    const searchTool = tools.find((t) => t.name === "search")!;
+    expect(searchTool.description).toContain(
+      "PROVIDER HINT: prefer leaf schemas over envelopes."
+    );
+
+    await client.close();
+  });
+
+  it("leaves the search tool description unchanged when searchDescription is omitted", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const server = openApiMcpServer({
+      spec: sampleSpec,
+      executor,
+      request: async () => ({})
+    });
+    const client = await connectClient(server);
+
+    const { tools } = await client.listTools();
+    const searchTool = tools.find((t) => t.name === "search")!;
+    expect(searchTool.description).not.toMatch(/PROVIDER HINT/);
+    expect(searchTool.description!.trim().endsWith("}")).toBe(true);
+
+    await client.close();
+  });
 });
