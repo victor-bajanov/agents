@@ -552,38 +552,46 @@ describe("openApiMcpServer", () => {
     await client.close();
   });
 
-  it("should resolve $refs before injecting spec", async () => {
-    const specWithRefs = {
-      openapi: "3.0.0",
-      paths: {
-        "/items": {
-          get: {
-            summary: "List items",
-            responses: {
-              "200": {
-                content: {
-                  "application/json": {
-                    schema: { $ref: "#/components/schemas/ItemList" }
-                  }
-                }
+  const refSpec = {
+    openapi: "3.0.0",
+    paths: {
+      "/widgets": {
+        post: {
+          summary: "Create widget",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/Widget" }
               }
             }
           }
         }
-      },
-      components: {
-        schemas: {
-          ItemList: {
-            type: "array",
-            items: { type: "object", properties: { id: { type: "string" } } }
+      }
+    },
+    components: {
+      schemas: {
+        Widget: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            owner: { $ref: "#/components/schemas/Owner" }
+          }
+        },
+        Owner: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            friend: { $ref: "#/components/schemas/Owner" }
           }
         }
       }
-    };
+    }
+  };
 
+  it("codemode.spec() preserves $ref strings (no eager resolution)", async () => {
     const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
     const server = openApiMcpServer({
-      spec: specWithRefs,
+      spec: refSpec,
       executor,
       request: async () => ({})
     });
@@ -592,14 +600,76 @@ describe("openApiMcpServer", () => {
     const result = await client.callTool({
       name: "search",
       arguments: {
-        code: "async () => { const spec = await codemode.spec(); return spec.paths['/items'].get.responses['200'].content['application/json'].schema; }"
+        code: `async () => {
+          const spec = await codemode.spec();
+          return spec.paths["/widgets"].post.requestBody.content["application/json"].schema;
+        }`
       }
     });
+    const parsed = JSON.parse(callText(result));
+    expect(parsed).toEqual({ $ref: "#/components/schemas/Widget" });
 
-    expect(JSON.parse(callText(result))).toEqual({
-      type: "array",
-      items: { type: "object", properties: { id: { type: "string" } } }
+    await client.close();
+  });
+
+  it("codemode.resolveRef() returns a recursively inlined subtree (no remaining $refs)", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const server = openApiMcpServer({
+      spec: refSpec,
+      executor,
+      request: async () => ({})
     });
+    const client = await connectClient(server);
+
+    const result = await client.callTool({
+      name: "search",
+      arguments: {
+        code: `async () => {
+          const widget = await codemode.resolveRef("#/components/schemas/Widget");
+          function findRef(node) {
+            if (node && typeof node === "object") {
+              if ("$ref" in node) return node.$ref;
+              for (const v of Object.values(node)) {
+                const found = findRef(v);
+                if (found) return found;
+              }
+            }
+            return null;
+          }
+          const widgetWithoutCirculars = JSON.parse(
+            JSON.stringify(widget, (k, v) => (k === "$circular" ? undefined : v))
+          );
+          return { widget, leftover: findRef(widgetWithoutCirculars) };
+        }`
+      }
+    });
+    const parsed = JSON.parse(callText(result));
+    expect(parsed.leftover).toBeNull();
+    expect(parsed.widget.properties.owner.type).toBe("object");
+
+    await client.close();
+  });
+
+  it("codemode.resolveRef() marks circular refs with $circular", async () => {
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const server = openApiMcpServer({
+      spec: refSpec,
+      executor,
+      request: async () => ({})
+    });
+    const client = await connectClient(server);
+
+    const result = await client.callTool({
+      name: "search",
+      arguments: {
+        code: `async () => {
+          const owner = await codemode.resolveRef("#/components/schemas/Owner");
+          return owner.properties.friend;
+        }`
+      }
+    });
+    const parsed = JSON.parse(callText(result));
+    expect(parsed).toEqual({ $circular: "#/components/schemas/Owner" });
 
     await client.close();
   });

@@ -290,8 +290,8 @@ function resolveRefs(
 }
 
 const SPEC_TYPES = `
-// OpenAPI 3.x spec with $refs resolved inline.
-// The spec object follows the standard OpenAPI 3.x structure.
+// OpenAPI 3.x spec. $refs are NOT pre-resolved.
+// Use codemode.resolveRef(refString) to dereference on demand.
 
 interface OperationObject {
   summary?: string;
@@ -343,6 +343,12 @@ interface OpenApiSpec {
 
 declare const codemode: {
   spec(): Promise<OpenApiSpec>;
+  /**
+   * Resolve a $ref against the spec, returning a fully inlined subtree —
+   * nested $refs inside the result are resolved recursively too.
+   * Circular refs become { $circular: ref }.
+   */
+  resolveRef(ref: string): Promise<unknown>;
 };
 `;
 
@@ -358,6 +364,12 @@ interface RequestOptions {
 
 declare const codemode: {
   request(options: RequestOptions): Promise<unknown>;
+  /**
+   * Resolve a $ref against the spec, returning a fully inlined subtree —
+   * nested $refs inside the result are resolved recursively too.
+   * Circular refs become { $circular: ref }.
+   */
+  resolveRef(ref: string): Promise<unknown>;
 };
 `;
 
@@ -377,7 +389,7 @@ export function openApiMcpServer(options: OpenApiMcpServerOptions): McpServer {
     description
   } = options;
 
-  const resolved = resolveRefs(options.spec, options.spec);
+  const spec = options.spec;
 
   const server = new McpServer({ name, version });
 
@@ -385,7 +397,7 @@ export function openApiMcpServer(options: OpenApiMcpServerOptions): McpServer {
   server.registerTool(
     "search",
     {
-      description: `Search the OpenAPI spec. All $refs are pre-resolved inline.
+      description: `Search the OpenAPI spec. $refs are NOT pre-resolved; use codemode.resolveRef(ref) to dereference on demand.
 
 Types:
 ${SPEC_TYPES}
@@ -412,6 +424,14 @@ async () => {
     }
   }
   return results;
+}
+
+// Look up a schema referenced by an operation
+async () => {
+  const spec = await codemode.spec();
+  const op = spec.paths["/your/endpoint"]?.post;
+  const ref = op?.requestBody?.content?.["application/json"]?.schema?.$ref;
+  return ref ? await codemode.resolveRef(ref) : null;
 }`,
       inputSchema: {
         code: z
@@ -422,7 +442,14 @@ async () => {
     async ({ code }) => {
       try {
         const result = await executor.execute(code, [
-          { name: "codemode", fns: { spec: async () => resolved } }
+          {
+            name: "codemode",
+            fns: {
+              spec: async () => spec,
+              resolveRef: async (ref: unknown) =>
+                resolveRefs({ $ref: ref as string }, spec)
+            }
+          }
         ]);
         if (result.error) {
           return {
@@ -475,7 +502,9 @@ async () => {
           {
             name: "codemode",
             fns: {
-              request: (args: unknown) => requestFn(args as RequestOptions)
+              request: (args: unknown) => requestFn(args as RequestOptions),
+              resolveRef: async (ref: unknown) =>
+                resolveRefs({ $ref: ref as string }, spec)
             }
           }
         ]);
